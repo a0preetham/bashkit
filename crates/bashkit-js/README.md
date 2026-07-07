@@ -619,6 +619,34 @@ import {
 | Windows | `x86_64`                |
 | WASM    | `wasm32-wasip1-threads` |
 
+### Browser / raw WASM entrypoint
+
+Browsers can't run the main wrapper API (it depends on Node builtins), so the
+package exposes the WASM build as a separate, opt-in subpath:
+
+```js
+import { Bash, getVersion } from "@everruns/bashkit/wasm";
+
+const bash = new Bash({ files: { "/home/user/hi.txt": "hello\n" } });
+const result = await bash.execute("cat /home/user/hi.txt");
+```
+
+This is the **raw napi binding** (`Bash`, `BashTool`, `ScriptedTool`,
+`getVersion`), not the wrapper API documented above: `FileSystem`,
+`Bash.create()`, custom builtins (`customBuiltins`/`addBuiltin`), and
+`onOutput` streaming are not available. Types for the raw surface ship as
+`wasm.d.ts`.
+
+Browser requirements:
+
+- Cross-origin isolation for SharedArrayBuffer (serve with
+  `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`)
+- A bundler that supports top-level await and module workers
+- Features needing OS threads, sockets, or a host filesystem are compiled out
+  of the WASM build: the `sqlite` builtin, outbound network (`curl`/`wget`),
+  and real filesystem mounts
+
 ## How It Works
 
 The JavaScript package wraps the Rust `bashkit` interpreter through NAPI-RS bindings. Commands execute in-process against a virtual filesystem, with the Rust core enforcing parsing, execution, and resource limits while the JS wrapper exposes a TypeScript-friendly API and framework adapters.
