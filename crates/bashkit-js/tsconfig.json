@@ -10,8 +10,19 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "noUnusedLocals": true,
-    "noUnusedParameters": true
+    "noUnusedParameters": true,
+    "paths": {
+      "@everruns/bashkit/binding": ["./binding-node.ts"]
+    }
   },
-  "include": ["wrapper.ts", "langchain.ts", "anthropic.ts", "openai.ts", "ai.ts"],
+  "include": [
+    "wrapper.ts",
+    "binding-node.ts",
+    "binding-browser.ts",
+    "langchain.ts",
+    "anthropic.ts",
+    "openai.ts",
+    "ai.ts"
+  ],
   "exclude": ["node_modules", "__test__"]
 }

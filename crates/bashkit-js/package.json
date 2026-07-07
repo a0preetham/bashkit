@@ -4,14 +4,17 @@
   "description": "Sandboxed bash interpreter for JavaScript/TypeScript",
   "packageManager": "pnpm@10.33.0",
   "main": "wrapper.js",
-  "browser": "bashkit.wasi-browser.js",
   "types": "wrapper.d.ts",
   "type": "module",
   "author": "Mykhailo Chalyi <mike@chaliy.name>",
   "exports": {
     ".": {
-      "browser": "./bashkit.wasi-browser.js",
       "default": "./wrapper.js"
+    },
+    "./binding": {
+      "types": "./binding-node.d.ts",
+      "browser": "./binding-browser.js",
+      "default": "./binding-node.js"
     },
     "./langchain": {
       "default": "./langchain.js"
@@ -58,6 +61,10 @@
   "files": [
     "wrapper.js",
     "wrapper.d.ts",
+    "binding-node.js",
+    "binding-node.d.ts",
+    "binding-browser.js",
+    "binding-browser.d.ts",
     "langchain.js",
     "langchain.d.ts",
     "anthropic.js",

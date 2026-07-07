@@ -619,6 +619,30 @@ import {
 | Windows | `x86_64`                |
 | WASM    | `wasm32-wasip1-threads` |
 
+### Browsers
+
+The same `@everruns/bashkit` import works in browsers: bundlers resolve the
+package's `browser` condition to a WASM-backed binding while Node keeps the
+native addon, and the wrapper API above (including `FileSystem`,
+`Bash.create`, and custom builtins) is identical on both.
+
+Browser requirements:
+
+- Cross-origin isolation for SharedArrayBuffer (serve with
+  `Cross-Origin-Opener-Policy: same-origin` and
+  `Cross-Origin-Embedder-Policy: require-corp`)
+- A bundler that supports top-level await and module workers
+
+WASM-build limitations (browsers and `NAPI_RS_FORCE_WASI` Node runs alike):
+
+- Features needing OS threads, sockets, or a host filesystem are compiled
+  out: the `sqlite` builtin, outbound network (`curl`/`wget`), real
+  filesystem mounts (`FileSystem.real`), and native filesystem-handle
+  interop (`FileSystem.toExternal`/`fromExternal`) — these throw a
+  descriptive error
+- `onOutput` receives the complete output as a single final chunk instead
+  of incremental streaming
+
 ## How It Works
 
 The JavaScript package wraps the Rust `bashkit` interpreter through NAPI-RS bindings. Commands execute in-process against a virtual filesystem, with the Rust core enforcing parsing, execution, and resource limits while the JS wrapper exposes a TypeScript-friendly API and framework adapters.

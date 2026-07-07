@@ -1,5 +1,17 @@
-import { AsyncResource } from "node:async_hooks";
-import { createRequire } from "node:module";
+// Platform split lives behind the self-referencing `./binding` subpath
+// export (see package.json `exports`): Node loads the native addon via
+// createRequire and binds callbacks with AsyncResource; browsers get the
+// napi wasm loader and identity binding. A bare self-import (rather than
+// a `#`-prefixed imports-map entry) because bundlers resolve package
+// exports of dependencies far more reliably than their imports maps.
+// tsconfig `paths` maps it to binding-node.ts at typecheck time.
+import {
+  native,
+  bindToAsyncContext,
+  byteLengthUtf8,
+  supportsStreamingOutput,
+  toNativeBytes,
+} from "@everruns/bashkit/binding";
 import type {
   Bash as NativeBashType,
   BashTool as NativeBashToolType,
@@ -13,9 +25,6 @@ import type {
   CredentialHeader,
   ShellState,
 } from "./index.cjs";
-
-const require = createRequire(import.meta.url);
-const native = require("./index.cjs");
 const NativeBash: typeof NativeBashType = native.Bash;
 const NativeBashTool: typeof NativeBashToolType = native.BashTool;
 const NativeScriptedTool: typeof NativeScriptedToolType = native.ScriptedTool;
@@ -415,7 +424,7 @@ function inputTooLargeExecResult(
   commands: string,
   maxInputBytes: number,
 ): ExecResult | undefined {
-  const inputBytes = Buffer.byteLength(commands, "utf8");
+  const inputBytes = byteLengthUtf8(commands);
   if (inputBytes <= maxInputBytes) {
     return undefined;
   }
@@ -459,7 +468,38 @@ function queueAsyncExecute<T>(
 }
 
 function bindOnOutputToCurrentAsyncContext(onOutput: OnOutput): OnOutput {
-  return AsyncResource.bind(onOutput) as OnOutput;
+  return bindToAsyncContext(onOutput);
+}
+
+/**
+ * Run a native execute, routing through executeWithOutput only where the
+ * binding supports streaming. On wasm builds executeWithOutput's blocking
+ * per-chunk ThreadsafeFunction round-trip deadlocks (see binding-browser),
+ * so deliver the complete output as a single final chunk instead — the
+ * onOutput contract still holds, at whole-run granularity.
+ */
+async function nativeExecuteWithOptionalOutput(
+  nativeInstance: {
+    execute(commands: string): Promise<ExecResult>;
+    executeWithOutput(
+      commands: string,
+      onOutput: NativeOnOutput,
+    ): Promise<ExecResult>;
+  },
+  commands: string,
+  nativeOnOutput: NativeOnOutput | undefined,
+): Promise<ExecResult> {
+  if (!nativeOnOutput) {
+    return nativeInstance.execute(commands);
+  }
+  if (supportsStreamingOutput) {
+    return nativeInstance.executeWithOutput(commands, nativeOnOutput);
+  }
+  const result = await nativeInstance.execute(commands);
+  if (result.stdout || result.stderr) {
+    nativeOnOutput([result.stdout, result.stderr]);
+  }
+  return result;
 }
 
 function toNativeOnOutput(onOutput?: OnOutput): NativeOnOutput | undefined {
@@ -603,7 +643,7 @@ function toNativeSnapshotOptions(
   return {
     excludeFilesystem: options.excludeFilesystem,
     excludeFunctions: options.excludeFunctions,
-    hmacKey: options.hmacKey ? Buffer.from(options.hmacKey) : undefined,
+    hmacKey: options.hmacKey ? toNativeBytes(options.hmacKey) : undefined,
   };
 }
 
@@ -888,7 +928,10 @@ export class Bash {
    * same instance from `onOutput` via `execute*`, `readFile`, `fs()`, etc.
    */
   executeSync(commands: string, options?: ExecuteOptions): ExecResult {
-    const inputLimitResult = inputTooLargeExecResult(commands, this.maxInputBytes);
+    const inputLimitResult = inputTooLargeExecResult(
+      commands,
+      this.maxInputBytes,
+    );
     if (inputLimitResult) {
       return inputLimitResult;
     }
@@ -955,13 +998,11 @@ export class Bash {
         };
         signal.addEventListener("abort", onAbort, { once: true });
         try {
-          if (nativeOnOutput) {
-            return await this.native.executeWithOutput(
-              commands,
-              nativeOnOutput,
-            );
-          }
-          return await this.native.execute(commands);
+          return await nativeExecuteWithOptionalOutput(
+            this.native,
+            commands,
+            nativeOnOutput,
+          );
         } finally {
           signal.removeEventListener("abort", onAbort);
           if (signalTriggered) {
@@ -969,10 +1010,11 @@ export class Bash {
           }
         }
       }
-      if (nativeOnOutput) {
-        return this.native.executeWithOutput(commands, nativeOnOutput);
-      }
-      return this.native.execute(commands);
+      return nativeExecuteWithOptionalOutput(
+        this.native,
+        commands,
+        nativeOnOutput,
+      );
     });
   }
 
@@ -1055,7 +1097,7 @@ export class Bash {
    */
   restoreSnapshot(data: Uint8Array, options?: SnapshotOptions): void {
     this.native.restoreSnapshot(
-      Buffer.from(data),
+      toNativeBytes(data),
       toNativeSnapshotOptions(options),
     );
   }
@@ -1066,7 +1108,7 @@ export class Bash {
    */
   snapshotKeyed(key: Uint8Array, options?: SnapshotOptions): Uint8Array {
     return this.native.snapshotKeyed(
-      Buffer.from(key),
+      toNativeBytes(key),
       toNativeSnapshotOptions(options),
     );
   }
@@ -1075,7 +1117,7 @@ export class Bash {
    * Restore interpreter state from a HMAC-protected snapshot.
    */
   restoreSnapshotKeyed(data: Uint8Array, key: Uint8Array): void {
-    this.native.restoreSnapshotKeyed(Buffer.from(data), Buffer.from(key));
+    this.native.restoreSnapshotKeyed(toNativeBytes(data), toNativeBytes(key));
   }
 
   /**
@@ -1090,7 +1132,7 @@ export class Bash {
   static fromSnapshot(data: Uint8Array, options?: SnapshotOptions): Bash {
     const instance = new Bash();
     instance.native = NativeBash.fromSnapshot(
-      Buffer.from(data),
+      toNativeBytes(data),
       undefined,
       toNativeSnapshotOptions(options),
     );
@@ -1103,8 +1145,8 @@ export class Bash {
   static fromSnapshotKeyed(data: Uint8Array, key: Uint8Array): Bash {
     const instance = new Bash();
     instance.native = NativeBash.fromSnapshotKeyed(
-      Buffer.from(data),
-      Buffer.from(key),
+      toNativeBytes(data),
+      toNativeBytes(key),
     );
     return instance;
   }
@@ -1307,7 +1349,10 @@ export class BashTool {
    * via `execute*`, `readFile`, `fs()`, etc.
    */
   executeSync(commands: string, options?: ExecuteOptions): ExecResult {
-    const inputLimitResult = inputTooLargeExecResult(commands, this.maxInputBytes);
+    const inputLimitResult = inputTooLargeExecResult(
+      commands,
+      this.maxInputBytes,
+    );
     if (inputLimitResult) {
       return inputLimitResult;
     }
@@ -1366,13 +1411,11 @@ export class BashTool {
         };
         signal.addEventListener("abort", onAbort, { once: true });
         try {
-          if (nativeOnOutput) {
-            return await this.native.executeWithOutput(
-              commands,
-              nativeOnOutput,
-            );
-          }
-          return await this.native.execute(commands);
+          return await nativeExecuteWithOptionalOutput(
+            this.native,
+            commands,
+            nativeOnOutput,
+          );
         } finally {
           signal.removeEventListener("abort", onAbort);
           if (signalTriggered) {
@@ -1380,10 +1423,11 @@ export class BashTool {
           }
         }
       }
-      if (nativeOnOutput) {
-        return this.native.executeWithOutput(commands, nativeOnOutput);
-      }
-      return this.native.execute(commands);
+      return nativeExecuteWithOptionalOutput(
+        this.native,
+        commands,
+        nativeOnOutput,
+      );
     });
   }
 
@@ -1457,7 +1501,7 @@ export class BashTool {
   ): void {
     requireSnapshotHmacKey(options);
     this.native.restoreSnapshot(
-      Buffer.from(data),
+      toNativeBytes(data),
       toNativeSnapshotOptions(options),
     );
   }
@@ -1467,7 +1511,7 @@ export class BashTool {
    */
   snapshotKeyed(key: Uint8Array, options?: SnapshotOptions): Uint8Array {
     return this.native.snapshotKeyed(
-      Buffer.from(key),
+      toNativeBytes(key),
       toNativeSnapshotOptions(options),
     );
   }
@@ -1476,7 +1520,7 @@ export class BashTool {
    * Restore interpreter state from a HMAC-protected snapshot.
    */
   restoreSnapshotKeyed(data: Uint8Array, key: Uint8Array): void {
-    this.native.restoreSnapshotKeyed(Buffer.from(data), Buffer.from(key));
+    this.native.restoreSnapshotKeyed(toNativeBytes(data), toNativeBytes(key));
   }
 
   /**
@@ -1494,7 +1538,7 @@ export class BashTool {
     const resolved = resolveFilesSync(options?.files);
     const instance = Object.create(BashTool.prototype) as BashTool;
     instance.native = NativeBashTool.fromSnapshot(
-      Buffer.from(data),
+      toNativeBytes(data),
       toNativeOptions(options, resolved),
       toNativeSnapshotOptions(snapshotOptions),
     );
@@ -1513,8 +1557,8 @@ export class BashTool {
     const resolved = resolveFilesSync(options?.files);
     const instance = Object.create(BashTool.prototype) as BashTool;
     instance.native = NativeBashTool.fromSnapshotKeyed(
-      Buffer.from(data),
-      Buffer.from(key),
+      toNativeBytes(data),
+      toNativeBytes(key),
       toNativeOptions(options, resolved),
     );
     instance.maxInputBytes = options?.maxInputBytes ?? DEFAULT_MAX_INPUT_BYTES;
